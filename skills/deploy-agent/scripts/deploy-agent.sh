@@ -53,8 +53,8 @@ check_prerequisites() {
     if ! command -v gh &> /dev/null; then
         missing+=("gh")
     fi
-    if ! command -v wrangler &> /dev/null; then
-        missing+=("wrangler")
+    if ! command -v cf &> /dev/null; then
+        missing+=("cf")
     fi
     if ! command -v git &> /dev/null; then
         missing+=("git")
@@ -62,19 +62,19 @@ check_prerequisites() {
     
     if [ ${#missing[@]} -ne 0 ]; then
         error "Missing required tools: ${missing[*]}"
-        error "Install them before using deploy-agent"
+        error "Install them before using deploy-agent (e.g. npm install --global cf)"
         exit 1
     fi
     
-    # Check Cloudflare token
-    if ! wrangler whoami &> /dev/null; then
-        warn "Cloudflare not configured. Run 'wrangler whoami' to set up."
+    # Check Cloudflare auth
+    if ! cf auth whoami &> /dev/null; then
+        warn "Cloudflare not authenticated. Run 'cf auth login' or set CLOUDFLARE_API_TOKEN."
     fi
     
     log "All prerequisites satisfied!"
 }
 
-# New: Check Next.js + D1 deployment requirements
+# Check Next.js + D1 deployment requirements for Cloudflare Workers (vinext + cf)
 check_nextjs_d1() {
     local app_dir="$1"
     
@@ -85,37 +85,31 @@ check_nextjs_d1() {
     
     cd "$app_dir"
     
-    log "Checking Next.js + D1 deployment requirements..."
+    log "Checking Next.js + D1 deployment requirements (Cloudflare Workers)..."
     
     # Check 1: Next.js version
     local next_version=$(npm list next 2>/dev/null | grep next | awk '{print $2}')
     if [ -z "$next_version" ]; then
         warn "Next.js not found in dependencies"
-    elif [[ "$next_version" =~ ^16\. ]]; then
-        error "Next.js $next_version is too new for Cloudflare Pages"
-        info "Fix: npm install next@15.5.2"
-        return 1
-    elif [[ "$next_version" =~ ^15\.6 ]] || [[ "$next_version" =~ ^15\.[7-9] ]] || [[ "$next_version" =~ ^1[6-9] ]]; then
-        warn "Next.js $next_version may have compatibility issues"
-        info "Recommended: next@15.5.2"
     else
         info "Next.js version: $next_version ✅"
     fi
     
-    # Check 2: @cloudflare/next-on-pages
-    if ! npm list @cloudflare/next-on-pages &> /dev/null; then
-        warn "@cloudflare/next-on-pages not installed"
-        info "Fix: npm install -D @cloudflare/next-on-pages"
+    # Check 2: vinext for Next.js SSR on Cloudflare Workers
+    if ! npm list vinext &> /dev/null; then
+        warn "vinext not installed"
+        info "For Next.js SSR on Workers, run: npx vinext check && npx vinext init"
+        info "For static export (output: 'export'), build and run: cf deploy ./out"
     else
-        info "Cloudflare adapter installed ✅"
+        info "vinext installed ✅"
     fi
     
-    # Check 3: wrangler in devDependencies
-    if ! npm list wrangler &> /dev/null; then
-        warn "wrangler not in devDependencies"
-        info "Fix: npm install -D wrangler"
+    # Check 3: cf CLI available
+    if ! npm list cf &> /dev/null && ! command -v cf &> /dev/null; then
+        warn "cf CLI not installed"
+        info "Fix: npm install --global cf && npm install -D cf"
     else
-        info "wrangler installed ✅"
+        info "cf CLI available ✅"
     fi
     
     # Check 4: package-lock.json sync
@@ -126,39 +120,48 @@ check_nextjs_d1() {
         info "package-lock.json exists ✅"
     fi
     
-    # Check 5: wrangler.toml
-    if [ ! -f "wrangler.toml" ]; then
-        warn "wrangler.toml not found"
-        info "Create wrangler.toml with D1 database binding"
+    # Check 5: ESM ("type": "module") for cloudflare.config.ts
+    if [ -f "package.json" ] && grep -q '"type"[[:space:]]*:[[:space:]]*"module"' package.json; then
+        info "package.json uses ESM (\"type\": \"module\") ✅"
     else
-        info "wrangler.toml exists ✅"
-        
-        # Check for D1 database
-        if grep -q "d1_databases" wrangler.toml; then
-            info "D1 database configured ✅"
+        warn "\"type\": \"module\" not found in package.json"
+        info "Add \"type\": \"module\" to package.json for cloudflare.config.ts"
+    fi
+    
+    # Check 6: cloudflare.config.ts
+    if [ ! -f "cloudflare.config.ts" ]; then
+        if [ -f "wrangler.jsonc" ] || [ -f "wrangler.json" ] || [ -f "wrangler.toml" ]; then
+            warn "Existing Wrangler config found without cloudflare.config.ts"
+            info "Keep using Wrangler, or run 'cf migrate' to convert to cloudflare.config.ts"
         else
-            warn "No D1 database in wrangler.toml"
-            info "Add D1 binding for database access"
+            warn "cloudflare.config.ts not found"
+            info "For Next.js SSR, run 'npx vinext init'; for other apps, run 'cf init .'"
         fi
+    else
+        info "cloudflare.config.ts exists ✅"
         
-        # Check for compatibility_flags
-        if grep -q "compatibility_flags" wrangler.toml; then
-            info "Compatibility flags set ✅"
+        # Check for D1 database binding
+        if grep -q "bindings\.d1" cloudflare.config.ts; then
+            info "D1 database binding configured ✅"
         else
-            warn "compatibility_flags not set"
-            info "Add: compatibility_flags = [\"nodejs_compat\"]"
+            warn "No D1 database binding found in cloudflare.config.ts"
+            info "Add DB: bindings.d1({ name: \"my-db\" }) under worker.env"
         fi
     fi
     
-    # Check 6: API routes have edge runtime
-    local api_dir="$app_dir/src/app/api"
-    if [ -d "$api_dir" ]; then
-        local edge_count=$(grep -r "runtime = 'edge'" "$api_dir" 2>/dev/null | wc -l)
-        if [ "$edge_count" -gt 0 ]; then
-            info "$api_dir routes have edge runtime ✅"
+    # Check 7: API routes using cloudflare:workers env
+    local api_dir=""
+    if [ -d "$app_dir/src/app/api" ]; then
+        api_dir="$app_dir/src/app/api"
+    elif [ -d "$app_dir/app/api" ]; then
+        api_dir="$app_dir/app/api"
+    fi
+    if [ -n "$api_dir" ]; then
+        local env_count=$(grep -r "cloudflare:workers" "$api_dir" 2>/dev/null | wc -l)
+        if [ "$env_count" -gt 0 ]; then
+            info "$api_dir routes import bindings from cloudflare:workers ✅"
         else
-            warn "API routes missing 'export const runtime = \"edge\"'"
-            info "Add to each API route file"
+            info "Tip: Access D1 in $api_dir routes with: import { env } from \"cloudflare:workers\""
         fi
     else
         info "No API routes found (static site)"
@@ -277,7 +280,7 @@ cmd_continue() {
             ;;
         4)
             log "Step 4: Cloudflare deployment"
-            info "Deploying to Cloudflare Pages..."
+            info "Deploying to Cloudflare Workers..."
             info "Setting up custom domain..."
             ;;
         *)
@@ -324,7 +327,7 @@ cmd_build() {
     echo "$state" | jq '.step = 2 | .status = "built"' > "$(get_state_file "$name")"
     
     log "Build complete! Step 2: Local Testing"
-    info "Start dev server: cd <app-dir> && npm run dev"
+    info "Start dev server: cd <app-dir> && cf dev (or npm run dev:vinext for Next.js)"
     info "Then say 'deploy-agent test $name'"
 }
 
@@ -411,18 +414,21 @@ cmd_deploy() {
     local repo_url=$(echo "$state" | jq -r '.repo_url')
     local domain_name="${domain:-$name.sheraj.org}"
     
-    log "Step 4: Deploying to Cloudflare Pages..."
+    log "Step 4: Deploying to Cloudflare Workers..."
     info "Repo: $repo_url"
     info "Domain: $domain_name"
     
-    # This is what wrangler would do:
-    # wrangler pages deploy --project-name="$name" --branch=main
+    # Standard Workers workflow with cf CLI (auto-configures cloudflare.config.ts):
+    # cf init . && cf deploy
+    # For Next.js SSR apps with vinext:
+    # npx vinext init && npx @vinext/cloudflare deploy
+    # For prebuilt static sites:
+    # cf deploy ./dist
+    # Custom domain: configure worker.domains = ["$domain_name"] in cloudflare.config.ts
     
-    # For custom domain:
-    # wrangler pages domain "$domain_name" --project="$name"
-    
-    info "Would run: wrangler pages deploy --project-name=$name"
-    info "Would run: wrangler pages domain $domain_name --project=$name"
+    info "Would run: cf init . (or npx vinext init for Next.js SSR) if cloudflare.config.ts is missing"
+    info "Would run: cf deploy (or npx @vinext/cloudflare deploy for Next.js vinext)"
+    info "Custom domain: add domains: [\"$domain_name\"] under worker in cloudflare.config.ts"
     
     # Update state
     echo "$state" | jq ".step = 4 | .status = 'deployed' | .domain = \"$domain_name\"" > "$(get_state_file "$name")"
@@ -481,7 +487,7 @@ Commands:
   build <name>          Build the app (after design)
   test <name>           Test locally before push
   push <name> [repo]    Push to GitHub
-  deploy <name> [domain] Deploy to Cloudflare Pages
+  deploy <name> [domain] Deploy to Cloudflare Workers
   cancel <name>         Cancel deployment
   list                  List all deployments
 

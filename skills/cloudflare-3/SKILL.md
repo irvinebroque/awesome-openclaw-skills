@@ -7,6 +7,8 @@ description: Manage Cloudflare Workers, KV, D1, R2, and secrets using the Wrangl
 
 Manage Cloudflare Workers and associated services via the `wrangler` CLI.
 
+> **New Workers projects:** For projects without an existing `wrangler.toml` or `wrangler.jsonc`, prefer the [`cf` CLI](https://developers.cloudflare.com/cf/) (`npm install --global cf`): run `cf init .` to auto-configure [`cloudflare.config.ts`](https://developers.cloudflare.com/cf/projects/cloudflare-config/), `cf dev` to develop locally, and `cf deploy` to deploy. Keep using `wrangler` in existing Wrangler projects, or convert them with `cf migrate`.
+
 ## Prerequisites
 
 - Node.js v20+ required
@@ -219,18 +221,20 @@ API_URL = "https://api.example.com"
 # Referenced as env.SECRET_NAME in worker code
 ```
 
-Static assets (for frameworks like Next.js):
+Static assets (for SPAs and full-stack apps with [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/)):
 
 ```toml
 name = "my-site"
-main = ".open-next/worker.js"
-compatibility_date = "2024-12-30"
+main = "src/index.ts"
+compatibility_date = "2026-11-27"
 compatibility_flags = ["nodejs_compat"]
 
 [assets]
-directory = ".open-next/assets"
+directory = "./dist"
 binding = "ASSETS"
 ```
+
+For Next.js applications on Cloudflare Workers, use [`vinext`](https://vinext.dev/) ([Next.js on Cloudflare Workers](https://developers.cloudflare.com/workers/framework-guides/web-apps/nextjs/)): run `npx vinext check`, `npx vinext init`, and `npx @vinext/cloudflare deploy` (or `cf deploy ./out` for static exports).
 
 ## Common Patterns
 
@@ -280,8 +284,9 @@ For DNS/domain management, see the `cloudflare` skill (uses Cloudflare API direc
 
 ## Resources
 
-- [Wrangler Docs](https://developers.cloudflare.com/workers/wrangler/)
+- [Cloudflare CLI (`cf`) Docs](https://developers.cloudflare.com/cf/)
 - [Workers Docs](https://developers.cloudflare.com/workers/)
+- [Wrangler Docs](https://developers.cloudflare.com/workers/wrangler/)
 - [D1 Docs](https://developers.cloudflare.com/d1/)
 - [R2 Docs](https://developers.cloudflare.com/r2/)
 - [KV Docs](https://developers.cloudflare.com/kv/)

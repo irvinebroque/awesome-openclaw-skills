@@ -1,11 +1,11 @@
 ---
 name: deploy-agent
-description: Multi-step deployment agent for full-stack apps. Build → Test → GitHub → Cloudflare Pages with human approval at each step.
+description: Multi-step deployment agent for full-stack apps. Build → Test → GitHub → Cloudflare Workers (and Pages) with human approval at each step.
 metadata:
   clawdbot:
     emoji: "🚀"
     requires:
-      bins: ["gh", "wrangler", "git"]
+      bins: ["gh", "cf", "git"]
 ---
 
 # deploy-agent
@@ -36,7 +36,7 @@ deploy-agent continue my-app
 | 2 | `deploy-agent build <name>` | Build app | ✅ Before testing |
 | 3 | `deploy-agent test <name>` | Test locally | ✅ Before GitHub |
 | 4 | `deploy-agent push <name>` | Push to GitHub | ✅ Before Cloudflare |
-| 5 | `deploy-agent deploy <name>` | Deploy to Cloudflare | ✅ Final |
+| 5 | `deploy-agent deploy <name>` | Deploy to Cloudflare Workers | ✅ Final |
 
 ## Commands
 
@@ -68,7 +68,7 @@ After designing with C.R.A.B, run this to build the app.
 ```bash
 deploy-agent test my-app
 ```
-Verify the app is running locally before pushing.
+Verify the app is running locally (`cf dev` or framework dev server) before pushing.
 
 ### Push to GitHub (Step 4)
 ```bash
@@ -80,7 +80,13 @@ Creates GitHub repo and pushes code. Default repo name = app name.
 ```bash
 deploy-agent deploy my-app [custom-domain]
 ```
-Deploys to Cloudflare Pages. Default domain: `{name}.sheraj.org`
+Deploys to **Cloudflare Workers** using the [`cf` CLI](https://developers.cloudflare.com/cf/). Default domain: `{name}.sheraj.org`.
+
+- **Auto-configure & deploy (Vite, SPAs, full-stack Workers):** Run `cf init .` to detect the project and generate [`cloudflare.config.ts`](https://developers.cloudflare.com/cf/projects/cloudflare-config/) plus a `deploy` script, test locally with `cf dev`, and deploy with `cf deploy`.
+- **Prebuilt static sites:** Build the site first (e.g., `npm run build`), then deploy the output folder directly with `cf deploy ./dist` (or `./out` / `./public`).
+- **Git-connected CI/CD:** Connect the GitHub repository with [Cloudflare Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/), or deploy from GitHub Actions with `npx cf build` followed by `npx cf deploy --prebuilt --mode production` ([`cf` in CI](https://developers.cloudflare.com/cf/ci/)).
+- **Custom domains:** Set `domains: ["my-app.sheraj.org"]` under `worker` in `cloudflare.config.ts` (or add a Custom Domain in the Cloudflare dashboard under **Workers & Pages → Settings → Domains & Routes**).
+- **Existing Cloudflare Pages projects:** Use `wrangler pages deploy <output-dir> --project-name=<name>` if deploying to an existing Pages project.
 
 ### Cancel
 ```bash
@@ -106,7 +112,7 @@ Step 1: Design your app with C.R.A.B
 
 $ deploy-agent build my-blog
 🚀 Build complete! Step 2: Local Testing
-Start dev server: cd my-blog && npm run dev
+Start dev server: cd my-blog && cf dev
 
 # ... test locally ...
 
@@ -139,17 +145,26 @@ State stored in: `~/.clawdbot/skills/deploy-agent/state/{deployment-name}.json`
 | Tool | Purpose |
 |------|---------|
 | `gh` | GitHub repo creation and management |
-| `wrangler` | Cloudflare Pages deployment |
+| `cf` | Cloudflare Workers deployment (`npm install --global cf`, Node.js 22.18+) |
 | `git` | Version control |
 | `jq` | JSON parsing (for state management) |
+| `wrangler` *(optional)* | Existing Wrangler or Cloudflare Pages projects |
 
 ## Configuration
 
-Cloudflare token should be configured in `~/.wrangler.toml`:
-```toml
-[account]
-api_token = "your-cloudflare-token"
+Sign in interactively with the `cf` CLI:
+```bash
+cf auth login
+cf auth whoami
 ```
+
+For unattended agents or CI, set environment variables (or place them in a gitignored `.env` file):
+```bash
+export CLOUDFLARE_API_TOKEN="your-cloudflare-token"
+export CLOUDFLARE_ACCOUNT_ID="your-account-id"
+```
+
+See [Use `cf` with coding agents](https://developers.cloudflare.com/cf/agents/) and [Use `cf` in CI](https://developers.cloudflare.com/cf/ci/) for token permissions and non-interactive behavior.
 
 ## Notes
 
@@ -162,78 +177,96 @@ api_token = "your-cloudflare-token"
 
 ## Next.js + Cloudflare D1 Deployment Guide
 
-This section covers common pitfalls and fixes for deploying Next.js apps with D1 on Cloudflare Pages.
+### Cloudflare Workers (Recommended)
 
-### Pre-Deployment Checklist
+#### Full-Stack / SSR Next.js + D1 with `vinext`
 
-| Check | Command | Fix if Failed |
-|-------|---------|---------------|
-| Next.js version | `npm list next` | `npm install next@15.5.2` |
-| Package lock sync | `rm -rf node_modules package-lock.json && npm install` | Commit lock file |
-| Cloudflare adapter | `npm list @cloudflare/next-on-pages` | `npm install -D @cloudflare/next-on-pages` |
-| wrangler installed | `npm list wrangler` | `npm install -D wrangler` |
+Use [`vinext`](https://vinext.dev/) to run Next.js (14+, including Next.js 15 and 16) with App Router, Route Handlers, SSR, and D1 bindings on Cloudflare Workers ([Next.js on Cloudflare Workers](https://developers.cloudflare.com/workers/framework-guides/web-apps/nextjs/)).
 
-### Required Configuration
+> Run `npx vinext init` directly for Next.js projects rather than `cf init .`.
 
-**1. package.json**
-```json
-{
-  "dependencies": {
-    "next": "15.5.2",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+**1. Check compatibility and initialize `vinext`**
+```bash
+npx vinext check
+npx vinext init
+```
+
+In non-interactive agent sessions, pass explicit flags:
+```bash
+npx vinext init --platform=cloudflare --name my-app --cdn-cache=none --data-cache=none --image-optimization=none
+```
+
+`vinext init` adds `vite.config.ts`, `cloudflare.config.ts`, and `dev:vinext`, `build:vinext`, `start:vinext`, and `deploy:vinext` scripts to `package.json`. Ensure `"type": "module"` is set in `package.json`.
+
+**2. Customize D1 bindings and domains in `cloudflare.config.ts` (optional)**
+```ts
+import { bindings, defineConfig } from "cf/config";
+
+export default defineConfig({
+  worker: {
+    name: "my-app",
+    compatibilityDate: "2026-11-27",
+    domains: ["my-app.sheraj.org"],
+    env: {
+      DB: bindings.d1({ name: "my-db" }),
+    },
   },
-  "devDependencies": {
-    "@cloudflare/next-on-pages": "^1.13.16",
-    "wrangler": "^4.x"
-  }
-}
+});
 ```
 
-**2. wrangler.toml**
-```toml
-name = "my-app"
-compatibility_date = "2026-01-18"
-compatibility_flags = ["nodejs_compat"]
-
-[[d1_databases]]
-binding = "DB"
-database_name = "my-db"
-database_id = "your-db-id"
+Regenerate binding types after adding or updating bindings, and include `.cloudflare/types` in `tsconfig.json`:
+```bash
+cf workers types
 ```
 
-**3. API Routes (each file)**
-```typescript
-import { getRequestContext } from '@cloudflare/next-on-pages';
+**3. Access D1 in Route Handlers or Server Components**
 
-export const runtime = 'edge';
+Import `env` directly from `cloudflare:workers` — no `export const runtime = 'edge'` declaration is needed:
+```ts
+import { env } from "cloudflare:workers";
 
 export async function GET() {
-  const { env } = getRequestContext();
   const { results } = await env.DB.prepare("SELECT * FROM tasks").all();
   return Response.json({ data: results });
 }
 ```
 
-### Cloudflare Pages Build Settings
+**4. Develop, build, and deploy**
+```bash
+npm run dev:vinext
+npm run build:vinext
+npx @vinext/cloudflare deploy
+```
 
-| Setting | Value |
-|---------|-------|
-| Build command | `npx @cloudflare/next-on-pages` |
-| Output directory | `.vercel/output/static` |
-| Functions | Enable (for D1 API routes) |
+#### Static Next.js Export on Workers Static Assets
 
-### Common Issues & Fixes
+If your Next.js app uses `output: "export"` in `next.config.*` (no SSR), build it and deploy the static `./out` directory directly to [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/):
+```bash
+npm run build
+cf deploy ./out
+```
+
+#### Pre-Deployment Checklist (Workers)
+
+| Check | Command | Fix if Failed |
+|-------|---------|---------------|
+| `cf` CLI authenticated | `cf auth whoami` | `cf auth login` or set `CLOUDFLARE_API_TOKEN` |
+| Package lock sync | `rm -rf node_modules package-lock.json && npm install` | Commit `package-lock.json` |
+| ESM enabled | Check `"type": "module"` in `package.json` | Add `"type": "module"` |
+| `vinext` compatibility | `npx vinext check` | Resolve reported items, then run `npx vinext init` |
+| Binding types up to date | `cf workers types` | Include `.cloudflare/types` in `tsconfig.json` |
+
+#### Common Issues & Fixes (Workers)
 
 | Issue | Error | Fix |
 |-------|-------|-----|
 | Lock file mismatch | `npm ci can only install packages when your package.json and package-lock.json are in sync` | `rm -rf node_modules package-lock.json && npm install && git add package-lock.json` |
-| Next.js version | `peer next@">=14.3.0 && <=15.5.2"` from @cloudflare/next-on-pages | Downgrade to `next: "15.5.2"` |
-| API routes not edge | `The following routes were not configured to run with the Edge Runtime` | Add `export const runtime = 'edge';` |
-| D1 access pattern | Using `context.env.DB` | Use `getRequestContext().env.DB` |
-| Missing types | TypeScript errors for D1 bindings | Create `env.d.ts` with CloudflareEnv interface |
+| Non-interactive `vinext init` | `vinext init needs Cloudflare cache and image choices` | Pass `--platform=cloudflare --name <name> --cdn-cache=none --data-cache=none --image-optimization=none` |
+| Multiple Cloudflare accounts | `More than one account available` | Set `CLOUDFLARE_ACCOUNT_ID` or `accountId` in `cloudflare.config.ts` |
+| CommonJS config load error | `Cannot use import statement outside a module` | Set `"type": "module"` in `package.json` |
+| Missing D1 binding types | TypeScript errors on `env.DB` | Run `cf workers types` and add `".cloudflare/types"` to `tsconfig.json` `include` |
 
-### CSS Fix (Scrollbar Flicker)
+#### CSS Fix (Scrollbar Flicker)
 ```css
 html {
   overflow-x: hidden;
@@ -244,12 +277,28 @@ body {
 }
 ```
 
-### Post-Deployment
+### Cloudflare Pages (Static Export & Existing Projects)
 
-1. Cloudflare Dashboard → Settings → Functions
+For existing Cloudflare Pages projects or static Next.js exports (`output: "export"`):
+
+| Setting | Value |
+|---------|-------|
+| Build command | `npm run build` |
+| Output directory | `out` |
+| Functions | Optional (`functions/` directory for Pages Functions + D1 bindings) |
+
+> For full-stack Next.js SSR + D1, use the **Cloudflare Workers + `vinext`** workflow above instead of `@cloudflare/next-on-pages`.
+
+#### Post-Deployment (Pages Dashboard D1 Binding)
+
+1. Cloudflare Dashboard → Workers & Pages → Select your Pages project → Settings → Bindings (or Functions)
 2. Add D1 binding: Variable name `DB` → Select your database
 
 ### Reference Documents
 
-- Full guide: `docs/issues/nextjs-cloudflare-d1-deployment.md`
-- Cloudflare docs: https://developers.cloudflare.com/pages/framework-guides/nextjs/
+- Cloudflare CLI (`cf`): https://developers.cloudflare.com/cf/
+- `cloudflare.config.ts` reference: https://developers.cloudflare.com/cf/projects/cloudflare-config/
+- Workers Static Assets: https://developers.cloudflare.com/workers/static-assets/
+- Workers Builds (Git CI/CD): https://developers.cloudflare.com/workers/ci-cd/builds/
+- Next.js on Cloudflare Workers (`vinext`): https://developers.cloudflare.com/workers/framework-guides/web-apps/nextjs/
+- Static Next.js on Cloudflare Pages: https://developers.cloudflare.com/pages/framework-guides/nextjs/deploy-a-static-nextjs-site/
